@@ -8,6 +8,7 @@
 #include <unistd.h>
 #include <sys/mman.h>
 #include <fcntl.h>
+#include <elf.h>
 
 void *map_elf(const char *filename)
 {
@@ -38,12 +39,18 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 {
 	// Contents of the ELF file are in the buffer: elf_contents[x] is the x-th byte of the ELF file.
 	void *elf_contents = map_elf(filename);
+	unsigned char *bytes = (unsigned char *)elf_contents;
+	Elf64_Ehdr *header = (Elf64_Ehdr *)elf_contents;
 
-	/**
-	 * TODO: ELF Header Validation
-	 * Validate ELF magic bytes - "Not a valid ELF file" + exit code 3 if invalid.
-	 * Validate ELF class is 64-bit (ELFCLASS64) - "Not a 64-bit ELF" + exit code 4 if invalid.
-	 */
+	if (bytes[0] != '\177' || bytes[1] != 'E' || bytes[2] != 'L' || bytes[3] != 'F') {
+		fprintf(stderr, "Not a valid ELF file\n");
+		exit(3);
+	}
+
+	if (header->e_ident[EI_CLASS] != ELFCLASS64) {
+		fprintf(stderr, "Not a 64-bit ELF\n");
+		exit(4);
+	}
 
 	/**
 	 * TODO: Load PT_LOAD segments
