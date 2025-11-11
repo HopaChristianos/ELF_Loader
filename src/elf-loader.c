@@ -9,6 +9,7 @@
 #include <sys/mman.h>
 #include <fcntl.h>
 #include <elf.h>
+#include <string.h>
 
 void *map_elf(const char *filename)
 {
@@ -58,6 +59,31 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 	 * For each PT_LOAD segment:
 	 * - Map the segments in memory. Permissions can be RWX for now.
 	 */
+
+	Elf64_Phdr *phdr = (Elf64_Phdr *)((char *)elf_contents + header->e_phoff);
+	long ps = sysconf(_SC_PAGESIZE);
+
+	for (int i = 0; i < header->e_phnum; ++i) {
+		uint64_t seg_page = phdr[i].p_vaddr & ~(uint64_t)(ps - 1);
+		uint64_t offset_page = phdr[i].p_vaddr - seg_page;
+
+		void *map = mmap((void *)seg_page, phdr[i].p_memsz,
+						PROT_READ | PROT_WRITE | PROT_EXEC,
+						MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED,
+						-1, 0);
+
+		if (map == MAP_FAILED)
+			exit(5);
+
+
+		if (phdr[i].p_filesz)
+			memcpy((char *)map + offset_page, (char *)elf_contents + phdr[i].p_offset, phdr[i].p_filesz);
+
+	}
+
+	void (*entry_point)(void) = (void (*)(void))header->e_entry;
+
+	entry_point();
 
 	/**
 	 * TODO: Load Memory Regions with Correct Permissions
