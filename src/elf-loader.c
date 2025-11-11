@@ -79,6 +79,25 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 		if (phdr[i].p_filesz)
 			memcpy((char *)map + offset_page, (char *)elf_contents + phdr[i].p_offset, phdr[i].p_filesz);
 
+		int prot = 0;
+
+		if (phdr[i].p_flags & PF_R)
+			prot |= PROT_READ;
+
+
+		if (phdr[i].p_flags & PF_W)
+			prot |= PROT_WRITE;
+
+
+		if (phdr[i].p_flags & PF_X)
+			prot |= PROT_EXEC;
+
+
+		long len = phdr[i].p_memsz + offset_page;
+
+		len = (len + ps - 1) & ~(ps - 1);
+
+		mprotect((void *)seg_page, len, prot);
 	}
 
 	void (*entry_point)(void) = (void (*)(void))header->e_entry;
