@@ -11,6 +11,8 @@
 #include <elf.h>
 #include <string.h>
 
+#define MAX (8 * 1024 * 1024)
+
 void *map_elf(const char *filename)
 {
 	// This part helps you store the content of the ELF file inside the buffer.
@@ -64,10 +66,14 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 	long ps = sysconf(_SC_PAGESIZE);
 
 	for (int i = 0; i < header->e_phnum; ++i) {
+		if (phdr[i].p_type != PT_LOAD)
+			continue;
+
 		uint64_t seg_page = phdr[i].p_vaddr & ~(uint64_t)(ps - 1);
 		uint64_t offset_page = phdr[i].p_vaddr - seg_page;
+		uint64_t size = offset_page + phdr[i].p_memsz;
 
-		void *map = mmap((void *)seg_page, phdr[i].p_memsz,
+		void *map = mmap((void *)seg_page, size,
 						PROT_READ | PROT_WRITE | PROT_EXEC,
 						MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED,
 						-1, 0);
@@ -92,17 +98,8 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 		if (phdr[i].p_flags & PF_X)
 			prot |= PROT_EXEC;
 
-
-		long len = phdr[i].p_memsz + offset_page;
-
-		len = (len + ps - 1) & ~(ps - 1);
-
-		mprotect((void *)seg_page, len, prot);
+		mprotect((void *)seg_page, size, prot);
 	}
-
-	void (*entry_point)(void) = (void (*)(void))header->e_entry;
-
-	entry_point();
 
 	/**
 	 * TODO: Load Memory Regions with Correct Permissions
@@ -118,7 +115,93 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 	 *	- auxv vector (with entries like AT_PHDR, AT_PHENT, AT_PHNUM, etc.)
 	 * Note: Beware of the AT_RANDOM, AT_PHDR entries, the application will crash if you do not set them up properly.
 	 */
-	void *sp = NULL;
+
+	void *st_mem = mmap(NULL, MAX, PROT_READ | PROT_WRITE,
+						MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+	char *st_top = (char *)st_mem + MAX;
+	char *strings = st_top;
+
+	int envp_count = 0;
+
+	while (envp[envp_count] != 0)
+		++envp_count;
+
+	char *argv_addr[argc + 1];
+
+	for (int i = argc - 1; i >= 0; --i) {
+		long len = strlen(argv[i]) + 1;
+
+		strings = strings - len;
+		memcpy(strings, argv[i], len);
+		argv_addr[i] = strings;
+	}
+
+	char *envp_addr[envp_count + 1];
+
+	for (int i = envp_count - 1; i >= 0; --i) {
+		long len = strlen(envp[i]) + 1;
+
+		strings = strings - len;
+		memcpy(strings, envp[i], len);
+		envp_addr[i] = strings;
+	}
+
+	strings = strings - 16;
+	strings = (char *)((uintptr_t)strings & ~(uintptr_t)0xF);
+
+	FILE *file = fopen("/dev/urandom", "r");
+
+	fread(strings, 1, 16, file);
+	fclose(file);
+
+	void *random_addr = strings;
+
+	uintptr_t phdr_addr = header->e_phoff;
+
+	for (int i = 0; i < header->e_phnum; i++) {
+		if (phdr[i].p_type == PT_LOAD && phdr[i].p_offset == 0) {
+			phdr_addr = phdr[i].p_vaddr + header->e_phoff;
+			break;
+		}
+	}
+
+	strings = (char *)((uintptr_t)strings & ~(uintptr_t)0xF);
+	char *new_addr = strings - 200 * sizeof(uint64_t);
+	uint64_t *stack_ptr = (uint64_t *)new_addr;
+	int pos = 0;
+
+	stack_ptr[pos++] = argc;
+
+	for (int i = 0; i < argc; ++i)
+		stack_ptr[pos++] = (uint64_t)argv_addr[i];
+
+	stack_ptr[pos++] = 0;
+
+	for (int i = 0; i < envp_count; ++i)
+		stack_ptr[pos++] = (uint64_t)envp_addr[i];
+
+	stack_ptr[pos++] = 0;
+
+	stack_ptr[pos++] = AT_PHDR;
+	stack_ptr[pos++] = phdr_addr;
+
+	stack_ptr[pos++] = AT_PHENT;
+	stack_ptr[pos++] = header->e_phentsize;
+
+	stack_ptr[pos++] = AT_PHNUM;
+	stack_ptr[pos++] = header->e_phnum;
+
+	stack_ptr[pos++] = AT_PAGESZ;
+	stack_ptr[pos++] = sysconf(_SC_PAGESIZE);
+
+	stack_ptr[pos++] = AT_RANDOM;
+	stack_ptr[pos++] = (uint64_t)random_addr;
+
+	stack_ptr[pos++] = AT_NULL;
+	stack_ptr[pos++] = 0;
+
+	void *sp = (void *)((uintptr_t)stack_ptr & ~(uintptr_t)0xF);
 
 	/**
 	 * TODO: Support Static PIE Executables
@@ -128,7 +211,7 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 	 */
 
 	// TODO: Set the entry point and the stack pointer
-	void (*entry)() = NULL;
+	void (*entry)() = (void (*)())(uintptr_t)header->e_entry;
 
 	// Transfer control
 	__asm__ __volatile__(
