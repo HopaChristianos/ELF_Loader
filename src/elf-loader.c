@@ -107,20 +107,19 @@ uint64_t *no_pie(int argc, char **argv, char **envp, Elf64_Ehdr *header, Elf64_P
 
 	stack_ptr[pos++] = 0;
 
-	stack_ptr[pos++] = AT_PHDR;
-	stack_ptr[pos++] = phdr_addr;
+	struct { uint64_t key, val; } auxv[] = {
+		{ AT_PHDR, phdr_addr },
+		{ AT_PHENT, header->e_phentsize },
+		{ AT_PHNUM, header->e_phnum },
+		{ AT_PAGESZ, sysconf(_SC_PAGESIZE) },
+		{ AT_RANDOM, (uint64_t)random_addr },
+		{ AT_NULL, 0 }
+	};
 
-	stack_ptr[pos++] = AT_PHENT;
-	stack_ptr[pos++] = header->e_phentsize;
-
-	stack_ptr[pos++] = AT_PHNUM;
-	stack_ptr[pos++] = header->e_phnum;
-
-	stack_ptr[pos++] = AT_PAGESZ;
-	stack_ptr[pos++] = sysconf(_SC_PAGESIZE);
-
-	stack_ptr[pos++] = AT_RANDOM;
-	stack_ptr[pos++] = (uint64_t)random_addr;
+	for (int i = 0; auxv[i].key != AT_NULL; ++i) {
+		stack_ptr[pos++] = auxv[i].key;
+		stack_ptr[pos++] = auxv[i].val;
+	}
 
 	stack_ptr[pos++] = AT_NULL;
 	stack_ptr[pos++] = 0;
@@ -164,7 +163,6 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 		if (map == MAP_FAILED)
 			exit(5);
 
-
 		if (phdr[i].p_filesz)
 			memcpy((char *)map + offset_page, (char *)elf_contents + phdr[i].p_offset, phdr[i].p_filesz);
 
@@ -173,10 +171,8 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 		if (phdr[i].p_flags & PF_R)
 			prot |= PROT_READ;
 
-
 		if (phdr[i].p_flags & PF_W)
 			prot |= PROT_WRITE;
-
 
 		if (phdr[i].p_flags & PF_X)
 			prot |= PROT_EXEC;
